@@ -12,7 +12,7 @@ Analyzes Lichess PGN exports to curate chess games for the **Blunder Watch** dai
 
    Matching games are written to `curated_games.json`.
 
-2. **`load_games.py`** — reads `curated_games.json` and loads each game into Redis under `blunderWatch:game:{YYYY-MM-DD}` with a 90-day TTL.
+2. **`load_games.py`** — reads `curated_games.json` and loads each game into Redis under `blunderWatch:game:{YYYY-MM-DD}`. Each key expires 90 days after the game's own date.
 
 ## Requirements
 
@@ -57,6 +57,9 @@ python load_games.py --dry-run
 
 # Auto-assign dates starting tomorrow, then load
 python load_games.py --assign-dates --start-date 2026-04-01
+
+# Past dates and games already loaded are skipped, unless you pass these
+python load_games.py --include-past --overwrite
 
 # List what's in Redis
 python load_games.py --list
