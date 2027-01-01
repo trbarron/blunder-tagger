@@ -23,6 +23,7 @@ Requirements:
 """
 
 import argparse
+import calendar
 import json
 import os
 import sys
@@ -41,7 +42,16 @@ try:
 except ImportError:
     pass  # python-dotenv optional
 
-TTL_90_DAYS = 90 * 24 * 60 * 60
+# A game's key expires this long after its own publication date, not after the
+# upload. (It used to be 90 days from upload, so games loaded months ahead
+# expired before their day came and the site ran out in mid-2026.)
+GRACE_DAYS = 90
+
+
+def expire_at(game_date: str) -> int:
+    """Unix time GRACE_DAYS after the game's date (midnight UTC)."""
+    d = date.fromisoformat(game_date) + timedelta(days=GRACE_DAYS)
+    return calendar.timegm(d.timetuple())
 
 
 def get_redis_client() -> redis_lib.Redis:
@@ -84,24 +94,34 @@ def assign_sequential_dates(games: list, start: str) -> list:
     return games
 
 
-def load_to_redis(games: list, r: redis_lib.Redis, dry_run: bool = False) -> None:
+def load_to_redis(
+    games: list, r: redis_lib.Redis, dry_run: bool = False, include_past: bool = False, overwrite: bool = False
+) -> None:
     loaded = 0
     skipped = 0
+    today = date.today().isoformat()
     for game in games:
         game_date = game.get("date")
         if not game_date:
             print(f"  SKIP {game.get('gameId', '?')} — no date set")
             skipped += 1
             continue
+        if game_date < today and not include_past:
+            skipped += 1
+            continue
 
         key = f"blunderWatch:game:{game_date}"
+        if not overwrite and not dry_run and r.exists(key):
+            print(f"  KEEP {game.get('gameId', '?')} ({game_date}) — already loaded")
+            skipped += 1
+            continue
 
         if dry_run:
             print(f"  DRY  {game.get('gameId', '?')} ({game_date}) — {game.get('blunderCount', '?')} blunders")
             loaded += 1
             continue
 
-        r.setex(key, TTL_90_DAYS, json.dumps(game))
+        r.set(key, json.dumps(game), exat=expire_at(game_date))
         print(f"  SET  {game.get('gameId', '?')} ({game_date}) — {game.get('blunderCount', '?')} blunders  →  {key}")
         loaded += 1
 
@@ -143,6 +163,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Print what would be loaded without writing to Redis")
     parser.add_argument("--list", action="store_true", help="List all games currently loaded in Redis")
     parser.add_argument("--delete", metavar="DATE", help="Delete the game for a specific date (YYYY-MM-DD)")
+    parser.add_argument("--include-past", action="store_true", help="Also load games dated before today")
+    parser.add_argument("--overwrite", action="store_true", help="Replace games already loaded for a date")
     args = parser.parse_args()
 
     r = get_redis_client()
@@ -171,7 +193,7 @@ def main():
         print(f"Assigned dates starting from {args.start_date}")
 
     print()
-    load_to_redis(games, r, dry_run=args.dry_run)
+    load_to_redis(games, r, dry_run=args.dry_run, include_past=args.include_past, overwrite=args.overwrite)
 
 
 if __name__ == "__main__":
